@@ -1,5 +1,13 @@
+/**
+ * In development, use relative URLs (/api/...) so Create React App's proxy
+ * (package.json "proxy") forwards to localhost:5000. That avoids a stale
+ * REACT_APP_BACKEND_URL pointing at an old deploy (404 on /api/problems).
+ * Production builds still need REACT_APP_BACKEND_URL for the real API host.
+ */
 const BASE =
-  process.env.REACT_APP_BACKEND_URL || "http://localhost:5000";
+  process.env.NODE_ENV === "development"
+    ? ""
+    : (process.env.REACT_APP_BACKEND_URL || "http://localhost:5000");
 
 const getToken = () => localStorage.getItem("codesync_token");
 
@@ -13,19 +21,42 @@ async function request(method, path, body) {
     headers["Authorization"] = "Bearer " + token;
   }
 
-  const res = await fetch(BASE + path, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-
-  let data = {};
+  const url = BASE.replace(/\/$/, "") + path;
+  let res;
   try {
-    data = await res.json();
-  } catch {}
+    res = await fetch(url, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    const hint =
+      e.message === "Failed to fetch"
+        ? " Browser could not reach the server. Start codesync-backend (port 5000) and check REACT_APP_BACKEND_URL in .env, then restart npm start."
+        : "";
+    throw new Error(`Network: ${e.message} → ${url}${hint}`);
+  }
+
+  const text = await res.text();
+  let data = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} — non-JSON body: ${text.slice(0, 120)}`);
+      }
+      throw new Error(`Invalid JSON from API: ${text.slice(0, 120)}`);
+    }
+  }
 
   if (!res.ok) {
-    throw new Error(data.error || "Request failed");
+    const msg =
+      (typeof data.error === "string" && data.error) ||
+      (typeof data.message === "string" && data.message) ||
+      (text && text.length < 200 ? text : "") ||
+      "(empty body)";
+    throw new Error(`HTTP ${res.status} ${res.statusText} — ${msg}`);
   }
 
   return data;
@@ -66,6 +97,24 @@ export const api = {
       lang,
       code,
     }),
+
+  /* ================= PROBLEMS (competitive) ================= */
+
+  listProblems: () =>
+    request("GET", "/api/problems"),
+
+  getProblem: (slug) =>
+    request("GET", `/api/problems/${encodeURIComponent(slug)}`),
+
+  submitProblem: (slug, { code, language, sessionElapsedMs }) =>
+    request("POST", `/api/problems/${encodeURIComponent(slug)}/submit`, {
+      code,
+      language,
+      sessionElapsedMs,
+    }),
+
+  getSolved: () =>
+    request("GET", "/api/me/solved"),
 
   /* ================= HEALTH ================= */
 

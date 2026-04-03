@@ -1,7 +1,10 @@
 import { io } from "socket.io-client";
 
+/** In dev, always hit local server so collab matches the API (ignore stale .env). */
 const BACKEND =
-  process.env.REACT_APP_BACKEND_URL || "http://localhost:5000";
+  process.env.NODE_ENV === "development"
+    ? "http://localhost:5000"
+    : (process.env.REACT_APP_BACKEND_URL || "http://localhost:5000");
 
 let socket = null;
 

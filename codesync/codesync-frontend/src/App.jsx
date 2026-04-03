@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { api } from "./api";
 import { initSocket, disconnectSocket, EVENTS } from "./socket";
+import { ProblemsSection, ProblemSolvePage, registerProblemToast } from "./Competitive";
 
 // ─── Themes ────────────────────────────────────────────────────────────────────
 const THEMES = {
@@ -420,7 +421,7 @@ function AuthScreen({ onAuth }) {
         <div style={{ textAlign: "center", marginBottom: 32 }}>
           <div style={{ fontSize: 48, animation: "float 3s ease-in-out infinite", marginBottom: 12 }}>⚡</div>
           <h1 style={{ color: "#fff", fontSize: 34, fontWeight: 700, letterSpacing: -1 }}>CodeSync</h1>
-          <p style={{ color: "#555", fontSize: 13, marginTop: 4 }}>Real-time collaborative code editor</p>
+          <p style={{ color: "#555", fontSize: 13, marginTop: 4 }}>Practice problems · live rooms · real-time editor</p>
         </div>
         <div style={{ background: "rgba(255,255,255,0.04)", backdropFilter: "blur(20px)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 20, padding: "32px 36px" }}>
           <div style={{ display: "flex", borderBottom: "1px solid #2a2a4a", marginBottom: 28 }}>
@@ -450,7 +451,7 @@ function AuthScreen({ onAuth }) {
 }
 
 // ─── Lobby ─────────────────────────────────────────────────────────────────────
-function Lobby({ user, onJoin, onLogout }) {
+function Lobby({ user, onJoin, onLogout, onOpenProblem }) {
   const [roomId, setRoomId] = useState("");
   const [rooms, setRooms] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -465,7 +466,9 @@ function Lobby({ user, onJoin, onLogout }) {
       const { room } = await api.createRoom();
       toast(`Room ${room.roomId} created!`);
       onJoin(room.roomId);
-    } catch (e) { toast(e.message, "error"); }
+    } catch (e) {
+      toast(e.message, "error");
+    }
     setLoading(false);
   };
 
@@ -488,10 +491,11 @@ function Lobby({ user, onJoin, onLogout }) {
           <button onClick={onLogout} style={{ background: "transparent", border: "1px solid #333", color: "#666", padding: "6px 14px", borderRadius: 8, cursor: "pointer", fontSize: 12, fontFamily: "inherit" }}>Sign out</button>
         </div>
       </header>
-      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 32 }}>
-        <div style={{ width: "100%", maxWidth: 540 }}>
-          <div style={{ textAlign: "center", marginBottom: 40 }}>
-            <h2 style={{ color: "#fff", fontSize: 36, fontWeight: 700, letterSpacing: -1 }}>Start Coding Together</h2>
+      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 32, overflow: "auto" }}>
+        <div style={{ width: "100%", maxWidth: 720 }}>
+          <ProblemsSection onSelectProblem={onOpenProblem} />
+          <div style={{ textAlign: "center", marginBottom: 28 }}>
+            <h2 style={{ color: "#fff", fontSize: 28, fontWeight: 700, letterSpacing: -1 }}>Collaborate live</h2>
             <p style={{ color: "#555", marginTop: 8 }}>Create a room or join with a code</p>
           </div>
           <div className="lc" style={{ marginBottom: 16, cursor: "default" }}>
@@ -614,7 +618,7 @@ function EditorPage({ user, roomId, onLeave }) {
     setCode(template);
     codeRef.current = template;
     setOutput(null);
-    socketRef.current?.emit(EVENTS.LANG_CHANGE, { roomId, lang: newLang });
+    socketRef.current?.emit(EVENTS.LANG_CHANGE, { roomId, lang: newLang, code: template });
   };
 
   // Called when Run is clicked — show stdin modal for supported langs, else run directly
@@ -802,7 +806,12 @@ function EditorPage({ user, roomId, onLeave }) {
 export default function App() {
   const [user, setUser] = useState(null);
   const [roomId, setRoomId] = useState(null);
+  const [problemSlug, setProblemSlug] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    registerProblemToast(toast);
+  }, []);
 
   useEffect(() => {
     const token = localStorage.getItem("codesync_token");
@@ -813,7 +822,13 @@ export default function App() {
     }
   }, []);
 
-  const logout = () => { localStorage.removeItem("codesync_token"); setUser(null); setRoomId(null); disconnectSocket(); };
+  const logout = () => {
+    localStorage.removeItem("codesync_token");
+    setUser(null);
+    setRoomId(null);
+    setProblemSlug(null);
+    disconnectSocket();
+  };
 
   if (loading) return (
     <div style={{ minHeight: "100vh", background: "#0f0c29", display: "flex", alignItems: "center", justifyContent: "center", color: "#6c63ff", fontSize: 36 }}>⚡</div>
@@ -823,8 +838,18 @@ export default function App() {
     <>
       <Toaster />
       {!user   && <AuthScreen onAuth={setUser} />}
-      {user && !roomId && <Lobby user={user} onJoin={setRoomId} onLogout={logout} />}
-      {user && roomId  && <EditorPage user={user} roomId={roomId} onLeave={() => setRoomId(null)} />}
+      {user && !roomId && !problemSlug && (
+        <Lobby
+          user={user}
+          onJoin={(id) => { setProblemSlug(null); setRoomId(id); }}
+          onLogout={logout}
+          onOpenProblem={(slug) => { setRoomId(null); setProblemSlug(slug); }}
+        />
+      )}
+      {user && problemSlug && !roomId && (
+        <ProblemSolvePage slug={problemSlug} onBack={() => setProblemSlug(null)} />
+      )}
+      {user && roomId && <EditorPage user={user} roomId={roomId} onLeave={() => setRoomId(null)} />}
     </>
   );
 }
