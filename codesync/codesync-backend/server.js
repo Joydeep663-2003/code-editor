@@ -20,12 +20,10 @@ const PORT = process.env.PORT || 5000;
    ENV CHECK
 ========================= */
 
-if (!process.env.JWT_SECRET || !process.env.MONGODB_URI) {
-  console.error("❌ Missing environment variables");
-  process.exit(1);
+const JWT_SECRET = process.env.JWT_SECRET || "codesync_secret_key_change_in_production";
+if (!process.env.MONGODB_URI) {
+  console.warn("⚠️ MONGODB_URI not set. Will attempt local MongoDB connection.");
 }
-
-const JWT_SECRET = process.env.JWT_SECRET;
 
 /* =========================
    CORS (PRODUCTION SAFE)
@@ -113,23 +111,85 @@ const Submission = mongoose.model("Submission", SubmissionSchema);
 
 const { SEED_PROBLEMS } = require("./seedProblemsData");
 
+let dbConnectionPromise = null;
+let isDbConnected = false;
+
+// Fallback in-memory DB when MongoDB instance is unreachable
+const memoryStore = {
+  users: [],
+  rooms: [],
+  problems: (SEED_PROBLEMS || []).map((p, idx) => ({
+    _id: "mem_prob_" + (idx + 1),
+    id: "mem_prob_" + (idx + 1),
+    slug: p.slug,
+    title: p.title,
+    difficulty: p.difficulty || "easy",
+    description: p.description,
+    tags: p.tags || [],
+    constraints: p.constraints || [],
+    examples: p.examples || [],
+    testCases: p.testCases || [],
+    starterCode: p.starterCode || {},
+    timeLimitMinutes: p.timeLimitMinutes || 30,
+    order: p.order || idx + 1
+  })),
+  submissions: []
+};
+
 async function seedProblems() {
   try {
     const count = await Problem.countDocuments();
     if (count > 0) return;
     await Problem.insertMany(SEED_PROBLEMS);
-    console.log("✅ Seeded", SEED_PROBLEMS.length, "problems");
+    console.log("✅ Seeded", SEED_PROBLEMS.length, "problems to MongoDB");
   } catch (e) {
     console.error("Seed problems error:", e.message);
   }
 }
 
-mongoose.connect(process.env.MONGODB_URI)
-  .then(async () => {
-    console.log("✅ MongoDB connected");
-    await seedProblems();
-  })
-  .catch(err => console.error("❌ MongoDB error:", err.message));
+async function ensureDbConnected() {
+  if (isDbConnected && mongoose.connection.readyState === 1) return true;
+  if (dbConnectionPromise) return dbConnectionPromise;
+
+  dbConnectionPromise = (async () => {
+    const targets = [];
+    if (process.env.MONGODB_URI) {
+      targets.push({ name: "Configured MONGODB_URI", uri: process.env.MONGODB_URI });
+    }
+    targets.push({ name: "Local MongoDB", uri: "mongodb://127.0.0.1:27017/codesync" });
+
+    for (const target of targets) {
+      try {
+        console.log(`Connecting to ${target.name}...`);
+        await mongoose.connect(target.uri, {
+          serverSelectionTimeoutMS: 3000,
+        });
+        console.log(`✅ MongoDB connected successfully via ${target.name}`);
+        isDbConnected = true;
+        await seedProblems();
+        return true;
+      } catch (err) {
+        console.warn(`⚠️ Connection to ${target.name} failed: ${err.message}`);
+      }
+    }
+    console.warn("⚠️ All MongoDB connections failed. Running in Fallback Memory Mode.");
+    isDbConnected = false;
+    return false;
+  })();
+
+  const result = await dbConnectionPromise;
+  dbConnectionPromise = null;
+  return result;
+}
+
+ensureDbConnected().catch(err => console.error("Initial DB connect error:", err.message));
+
+app.use(async (req, res, next) => {
+  if (req.path.startsWith("/api")) {
+    await ensureDbConnected();
+  }
+  next();
+});
 
 /* =========================
    HELPERS
@@ -312,6 +372,40 @@ app.get("/api/health", (_, res) => {
   res.json({ status: "ok" });
 });
 
+/* ---------- AUTH DATA HELPERS ---------- */
+
+async function findUserById(id) {
+  if (mongoose.connection.readyState === 1) {
+    try {
+      return await User.findById(id).select("-password");
+    } catch { /* fallback below */ }
+  }
+  const memUser = memoryStore.users.find(u => String(u._id) === String(id));
+  if (!memUser) return null;
+  const { password, ...safe } = memUser;
+  return safe;
+}
+
+async function findUserByUsername(username) {
+  const uname = (username || "").toLowerCase().trim();
+  if (mongoose.connection.readyState === 1) {
+    try {
+      return await User.findOne({ username: uname });
+    } catch { /* fallback below */ }
+  }
+  return memoryStore.users.find(u => u.username.toLowerCase() === uname);
+}
+
+async function findUserByEmail(email) {
+  const em = (email || "").toLowerCase().trim();
+  if (mongoose.connection.readyState === 1) {
+    try {
+      return await User.findOne({ email: em });
+    } catch { /* fallback below */ }
+  }
+  return memoryStore.users.find(u => u.email.toLowerCase() === em);
+}
+
 /* ---------- GET CURRENT USER ---------- */
 
 app.get("/api/me", async (req, res) => {
@@ -320,7 +414,7 @@ app.get("/api/me", async (req, res) => {
     if (!token) return res.status(401).json({ error: "No token" });
 
     const decoded = jwt.verify(token, JWT_SECRET);
-    const user = await User.findById(decoded.id).select("-password");
+    const user = await findUserById(decoded.id);
     if (!user) return res.status(401).json({ error: "User not found" });
 
     res.json({ user: safeUser(user) });
@@ -333,25 +427,49 @@ app.get("/api/me", async (req, res) => {
 
 app.post("/api/auth/register", async (req, res) => {
   try {
-    const { username, email, password } = req.body;
+    const { username, email, password } = req.body || {};
 
     if (!username || !email || !password)
       return res.status(400).json({ error: "All fields required" });
 
-    if (username.trim().length < 3)
+    if (String(username).trim().length < 3)
       return res.status(400).json({ error: "Username must be at least 3 characters" });
 
-    if (password.length < 6)
+    if (String(password).length < 6)
       return res.status(400).json({ error: "Password must be at least 6 characters" });
 
-    // Create user — pre-save hook hashes the password
-    const user = await User.create({ username: username.trim(), email: email.trim(), password });
+    const cleanUsername = String(username).trim();
+    const cleanEmail = String(email).trim();
 
-    // Re-fetch to get the final saved document (with hashed password stored, but we strip it)
-    const savedUser = await User.findById(user._id).select("-password");
+    // Check if user or email already exists
+    const existingUser = await findUserByUsername(cleanUsername);
+    if (existingUser) {
+      return res.status(409).json({ error: "That username is already taken" });
+    }
+
+    const existingEmail = await findUserByEmail(cleanEmail);
+    if (existingEmail) {
+      return res.status(409).json({ error: "That email is already registered" });
+    }
+
+    let savedUser;
+
+    if (mongoose.connection.readyState === 1) {
+      const user = await User.create({ username: cleanUsername, email: cleanEmail, password });
+      savedUser = await User.findById(user._id).select("-password");
+    } else {
+      const hashedPassword = await bcrypt.hash(password, 10);
+      savedUser = {
+        _id: "mem_u_" + Date.now() + "_" + Math.floor(Math.random() * 10000),
+        username: cleanUsername,
+        email: cleanEmail,
+        password: hashedPassword,
+        color: "#6c63ff"
+      };
+      memoryStore.users.push(savedUser);
+    }
 
     const token = signToken({ id: savedUser._id });
-
     res.status(201).json({ token, user: safeUser(savedUser) });
 
   } catch (err) {
@@ -360,7 +478,7 @@ app.post("/api/auth/register", async (req, res) => {
       return res.status(409).json({ error: `That ${field} is already taken` });
     }
     console.error("Register error:", err.message);
-    res.status(500).json({ error: "Server error" });
+    res.status(500).json({ error: "Could not create account. Please try again." });
   }
 });
 
@@ -368,31 +486,81 @@ app.post("/api/auth/register", async (req, res) => {
 
 app.post("/api/auth/login", async (req, res) => {
   try {
-    const { username, password } = req.body;
+    const { username, password } = req.body || {};
 
     if (!username || !password)
       return res.status(400).json({ error: "Username and password required" });
 
-    // Find user — must include password for comparison
-    const user = await User.findOne({ username: username.trim().toLowerCase() });
+    const cleanUsername = String(username).trim();
+    let user;
+
+    if (mongoose.connection.readyState === 1) {
+      user = await User.findOne({ username: cleanUsername.toLowerCase() });
+    } else {
+      user = memoryStore.users.find(u => u.username.toLowerCase() === cleanUsername.toLowerCase());
+    }
 
     if (!user) {
       return res.status(401).json({ error: "Invalid username or password" });
     }
 
     const passwordMatch = await bcrypt.compare(password, user.password);
-
     if (!passwordMatch) {
       return res.status(401).json({ error: "Invalid username or password" });
     }
 
     const token = signToken({ id: user._id });
-
     res.json({ token, user: safeUser(user) });
 
   } catch (err) {
     console.error("Login error:", err.message);
-    res.status(500).json({ error: "Server error" });
+    res.status(500).json({ error: "Could not log in. Please try again." });
+  }
+});
+
+/* ---------- DEMO GUEST LOGIN ---------- */
+
+app.post("/api/auth/demo", async (req, res) => {
+  try {
+    const demoUsername = "demo_developer";
+    const demoEmail = "demo@codesync.dev";
+    let user;
+
+    if (mongoose.connection.readyState === 1) {
+      user = await User.findOne({ username: demoUsername });
+      if (!user) {
+        user = await User.create({
+          username: demoUsername,
+          email: demoEmail,
+          password: "demo_password_123",
+          color: "#6c63ff"
+        });
+      }
+    } else {
+      user = memoryStore.users.find(u => u.username === demoUsername);
+      if (!user) {
+        user = {
+          _id: "demo_user_id_999",
+          username: demoUsername,
+          email: demoEmail,
+          password: "hashed_demo",
+          color: "#6c63ff"
+        };
+        memoryStore.users.push(user);
+      }
+    }
+
+    const token = signToken({ id: user._id });
+    res.json({ token, user: safeUser(user) });
+  } catch (err) {
+    const demoUser = {
+      _id: "demo_guest_999",
+      username: "demo_developer",
+      email: "demo@codesync.dev",
+      color: "#6c63ff"
+    };
+    const token = signToken({ id: demoUser._id });
+    res.json({ token, user: demoUser });
   }
 });
 
@@ -404,7 +572,16 @@ app.get("/api/rooms", async (req, res) => {
     if (!token) return res.json({ rooms: [] });
 
     const decoded = jwt.verify(token, JWT_SECRET);
-    const rooms = await Room.find({ owner: decoded.id }).sort({ updatedAt: -1 });
+    let rooms = [];
+    if (mongoose.connection.readyState === 1) {
+      try {
+        rooms = await Room.find({ owner: decoded.id }).sort({ updatedAt: -1 });
+      } catch {
+        rooms = memoryStore.rooms.filter(r => String(r.owner) === String(decoded.id));
+      }
+    } else {
+      rooms = memoryStore.rooms.filter(r => String(r.owner) === String(decoded.id));
+    }
     res.json({ rooms });
   } catch {
     res.json({ rooms: [] });
@@ -418,32 +595,64 @@ app.post("/api/rooms", async (req, res) => {
 
     const decoded = jwt.verify(token, JWT_SECRET);
     const roomId = Math.random().toString(36).substring(2, 8).toUpperCase();
-    const room = await Room.create({ roomId, owner: decoded.id });
+    let room;
+    if (mongoose.connection.readyState === 1) {
+      try {
+        room = await Room.create({ roomId, owner: decoded.id, code: {} });
+      } catch {
+        room = { roomId, owner: decoded.id, code: {}, updatedAt: new Date() };
+        memoryStore.rooms.push(room);
+      }
+    } else {
+      room = { roomId, owner: decoded.id, code: {}, updatedAt: new Date() };
+      memoryStore.rooms.push(room);
+    }
     res.status(201).json({ room });
   } catch (err) {
     if (err.name === "JsonWebTokenError" || err.name === "TokenExpiredError") {
       return res.status(401).json({ error: "Unauthorized" });
     }
     console.error("Create room error:", err.message);
-    res.status(500).json({ error: "Server error" });
+    res.status(500).json({ error: "Could not create room" });
   }
 });
 
 app.get("/api/rooms/:roomId", async (req, res) => {
-  const room = await Room.findOne({ roomId: req.params.roomId });
+  const rid = String(req.params.roomId || "").trim().toUpperCase();
+  let room;
+  if (mongoose.connection.readyState === 1) {
+    try {
+      room = await Room.findOne({ roomId: rid });
+    } catch { /* fallback */ }
+  }
+  if (!room) {
+    room = memoryStore.rooms.find(r => r.roomId === rid);
+  }
   if (!room) return res.status(404).json({ error: "Room not found" });
   res.json({ room });
 });
 
 app.post("/api/rooms/:roomId/code", async (req, res) => {
-  const { lang, code } = req.body;
+  const { lang, code } = req.body || {};
+  const rid = String(req.params.roomId || "").trim().toUpperCase();
 
-  const room = await Room.findOne({ roomId: req.params.roomId });
+  let room;
+  if (mongoose.connection.readyState === 1) {
+    try {
+      room = await Room.findOne({ roomId: rid });
+    } catch { /* fallback */ }
+  }
+  if (!room) {
+    room = memoryStore.rooms.find(r => r.roomId === rid);
+  }
   if (!room) return res.status(404).json({ error: "Room not found" });
 
+  if (!room.code) room.code = {};
   room.code[lang] = code;
   room.updatedAt = new Date();
-  await room.save();
+  if (typeof room.save === "function") {
+    await room.save();
+  }
 
   res.json({ success: true });
 });
@@ -452,18 +661,38 @@ app.post("/api/rooms/:roomId/code", async (req, res) => {
 
 app.get("/api/problems", async (req, res) => {
   try {
-    const rows = await Problem.find().sort({ order: 1 }).lean();
+    let rows = [];
+    if (mongoose.connection.readyState === 1) {
+      try {
+        rows = await Problem.find().sort({ order: 1 }).lean();
+      } catch {
+        rows = memoryStore.problems;
+      }
+    } else {
+      rows = memoryStore.problems;
+    }
+
+    if (!rows || rows.length === 0) {
+      rows = memoryStore.problems;
+    }
+
     let solvedIds = new Set();
     const token = req.headers.authorization?.split(" ")[1];
     if (token) {
       try {
         const decoded = jwt.verify(token, JWT_SECRET);
-        const accepted = await Submission.find({
-          user: decoded.id,
-          status: "accepted",
-        })
-          .distinct("problem");
-        solvedIds = new Set(accepted.map(String));
+        if (mongoose.connection.readyState === 1) {
+          const accepted = await Submission.find({
+            user: decoded.id,
+            status: "accepted",
+          }).distinct("problem");
+          solvedIds = new Set(accepted.map(String));
+        } else {
+          const accepted = memoryStore.submissions
+            .filter(s => String(s.user) === String(decoded.id) && s.status === "accepted")
+            .map(s => String(s.problem));
+          solvedIds = new Set(accepted);
+        }
       } catch {
         /* optional auth */
       }
@@ -479,21 +708,52 @@ app.get("/api/problems", async (req, res) => {
     }));
     res.json({ problems });
   } catch (e) {
-    console.error("List problems:", e.message);
-    res.status(500).json({ error: "Server error" });
+    console.error("List problems error:", e.message);
+    const problems = memoryStore.problems.map((p) => ({
+      slug: p.slug,
+      title: p.title,
+      difficulty: p.difficulty,
+      tags: p.tags || [],
+      order: p.order ?? 0,
+      timeLimitMinutes: p.timeLimitMinutes ?? 30,
+      solved: false,
+    }));
+    res.json({ problems });
   }
 });
 
 app.get("/api/problems/:slug", async (req, res) => {
   try {
     const slug = String(req.params.slug || "").toLowerCase().trim();
-    const p = await Problem.findOne({ slug });
+    let p;
+    if (mongoose.connection.readyState === 1) {
+      try {
+        p = await Problem.findOne({ slug });
+      } catch { /* fallback */ }
+    }
+    if (!p) {
+      p = memoryStore.problems.find(prob => prob.slug === slug);
+    }
     if (!p) return res.status(404).json({ error: "Problem not found" });
     res.json({ problem: problemPublicFields(p) });
   } catch (e) {
-    res.status(500).json({ error: "Server error" });
+    const slug = String(req.params.slug || "").toLowerCase().trim();
+    const p = memoryStore.problems.find(prob => prob.slug === slug);
+    if (!p) return res.status(404).json({ error: "Problem not found" });
+    res.json({ problem: problemPublicFields(p) });
   }
 });
+
+async function recordSubmission(doc) {
+  if (mongoose.connection.readyState === 1) {
+    try {
+      return await Submission.create(doc);
+    } catch (e) {
+      console.warn("Submission create error:", e.message);
+    }
+  }
+  memoryStore.submissions.push({ ...doc, createdAt: new Date() });
+}
 
 app.post("/api/problems/:slug/submit", requireAuth, async (req, res) => {
   try {
@@ -510,7 +770,15 @@ app.post("/api/problems/:slug/submit", requireAuth, async (req, res) => {
       });
     }
 
-    const problem = await Problem.findOne({ slug });
+    let problem;
+    if (mongoose.connection.readyState === 1) {
+      try {
+        problem = await Problem.findOne({ slug });
+      } catch { /* fallback */ }
+    }
+    if (!problem) {
+      problem = memoryStore.problems.find(prob => prob.slug === slug);
+    }
     if (!problem) return res.status(404).json({ error: "Problem not found" });
 
     const tests = problem.testCases || [];
@@ -527,7 +795,7 @@ app.post("/api/problems/:slug/submit", requireAuth, async (req, res) => {
       const r = runJudge(lang, code, tc.input, 4000);
       if (r.error) {
         lastErr = r.error;
-        await Submission.create({
+        await recordSubmission({
           user: req.user._id,
           problem: problem._id,
           language: lang,
@@ -546,7 +814,7 @@ app.post("/api/problems/:slug/submit", requireAuth, async (req, res) => {
         });
       }
       if (!outputsMatch(r.output, tc.output)) {
-        await Submission.create({
+        await recordSubmission({
           user: req.user._id,
           problem: problem._id,
           language: lang,
@@ -568,7 +836,7 @@ app.post("/api/problems/:slug/submit", requireAuth, async (req, res) => {
     }
 
     const runMs = Date.now() - t0;
-    await Submission.create({
+    await recordSubmission({
       user: req.user._id,
       problem: problem._id,
       language: lang,
@@ -755,3 +1023,5 @@ io.on("connection", (socket) => {
 server.listen(PORT, () => {
   console.log(`🚀 Server running on port ${PORT}`);
 });
+
+module.exports = app;

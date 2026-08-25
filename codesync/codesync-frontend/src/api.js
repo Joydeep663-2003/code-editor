@@ -4,10 +4,18 @@
  * REACT_APP_BACKEND_URL pointing at an old deploy (404 on /api/problems).
  * Production builds still need REACT_APP_BACKEND_URL for the real API host.
  */
-const BASE =
-  process.env.NODE_ENV === "development"
-    ? ""
-    : (process.env.REACT_APP_BACKEND_URL || "http://localhost:5000");
+const getBaseUrl = () => {
+  if (process.env.REACT_APP_BACKEND_URL) {
+    return process.env.REACT_APP_BACKEND_URL.replace(/\/$/, "");
+  }
+  // In development (proxy configured) or production on Vercel (serverless/relative), use relative path
+  if (process.env.NODE_ENV === "development" || (typeof window !== "undefined" && window.location.hostname.includes("vercel.app"))) {
+    return "";
+  }
+  return "";
+};
+
+const BASE = getBaseUrl();
 
 const getToken = () => localStorage.getItem("codesync_token");
 
@@ -21,7 +29,7 @@ async function request(method, path, body) {
     headers["Authorization"] = "Bearer " + token;
   }
 
-  const url = BASE.replace(/\/$/, "") + path;
+  const url = (BASE ? BASE : "") + path;
   let res;
   try {
     res = await fetch(url, {
@@ -32,9 +40,9 @@ async function request(method, path, body) {
   } catch (e) {
     const hint =
       e.message === "Failed to fetch"
-        ? " Browser could not reach the server. Start codesync-backend (port 5000) and check REACT_APP_BACKEND_URL in .env, then restart npm start."
+        ? " Unable to connect to server. Please check your internet connection or backend URL."
         : "";
-    throw new Error(`Network: ${e.message} → ${url}${hint}`);
+    throw new Error(`Network error: ${e.message}.${hint}`);
   }
 
   const text = await res.text();
@@ -44,9 +52,9 @@ async function request(method, path, body) {
       data = JSON.parse(text);
     } catch {
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status} — non-JSON body: ${text.slice(0, 120)}`);
+        throw new Error(`Server returned status ${res.status}.`);
       }
-      throw new Error(`Invalid JSON from API: ${text.slice(0, 120)}`);
+      throw new Error(`Invalid JSON response from server.`);
     }
   }
 
@@ -55,8 +63,8 @@ async function request(method, path, body) {
       (typeof data.error === "string" && data.error) ||
       (typeof data.message === "string" && data.message) ||
       (text && text.length < 200 ? text : "") ||
-      "(empty body)";
-    throw new Error(`HTTP ${res.status} ${res.statusText} — ${msg}`);
+      "Server error";
+    throw new Error(msg);
   }
 
   return data;
@@ -77,6 +85,9 @@ export const api = {
       username,
       password,
     }),
+
+  demo: () =>
+    request("POST", "/api/auth/demo"),
 
   me: () =>
     request("GET", "/api/me"),

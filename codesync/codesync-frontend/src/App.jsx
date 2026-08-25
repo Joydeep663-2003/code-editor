@@ -394,11 +394,26 @@ function StdinModal({ lang, onSubmit, onCancel }) {
 function AuthScreen({ onAuth }) {
   const [mode, setMode] = useState("login");
   const [form, setForm] = useState({ username: "", email: "", password: "" });
+  const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
   const submit = async () => {
-    setError(""); setLoading(true);
+    setError("");
+    if (!form.username.trim()) {
+      setError("Please enter your username.");
+      return;
+    }
+    if (mode === "signup" && !form.email.trim()) {
+      setError("Please enter your email.");
+      return;
+    }
+    if (!form.password) {
+      setError("Please enter your password.");
+      return;
+    }
+
+    setLoading(true);
     try {
       const data = mode === "login"
         ? await api.login(form.username, form.password)
@@ -407,7 +422,21 @@ function AuthScreen({ onAuth }) {
       onAuth(data.user);
       toast(`Welcome${mode === "login" ? " back" : ""}, ${data.user.username}!`);
     } catch (e) {
-      setError(e.message);
+      setError(e.message || "An unexpected error occurred.");
+    }
+    setLoading(false);
+  };
+
+  const handleDemo = async () => {
+    setError("");
+    setLoading(true);
+    try {
+      const data = await api.demo();
+      localStorage.setItem("codesync_token", data.token);
+      onAuth(data.user);
+      toast(`Welcome to Demo Mode, ${data.user.username}! 🎉`);
+    } catch (e) {
+      setError(e.message || "Failed to start demo mode.");
     }
     setLoading(false);
   };
@@ -415,32 +444,294 @@ function AuthScreen({ onAuth }) {
   const set = (k) => (e) => setForm(p => ({ ...p, [k]: e.target.value }));
 
   return (
-    <div style={{ minHeight: "100vh", background: "linear-gradient(135deg,#0f0c29,#302b63,#24243e)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'Space Grotesk',sans-serif" }}>
-      <style>{`@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;600;700&family=Space+Grotesk:wght@300;400;500;600;700&display=swap');*{box-sizing:border-box;margin:0;padding:0}.ai{width:100%;background:#1a1a2e;border:1.5px solid #2a2a4a;color:#e0e0ff;padding:12px 16px;border-radius:10px;font-size:14px;font-family:inherit;outline:none;transition:all 0.2s}.ai:focus{border-color:#6c63ff;box-shadow:0 0 0 3px rgba(108,99,255,0.15)}.ai::placeholder{color:#444}.ab{width:100%;background:linear-gradient(135deg,#6c63ff,#2d5be3);color:#fff;border:none;padding:13px;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit;transition:all 0.2s}.ab:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 8px 25px rgba(108,99,255,0.4)}.ab:disabled{opacity:0.6;cursor:not-allowed}@keyframes slideIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}`}</style>
-      <div style={{ width: 420, animation: "slideIn 0.4s ease" }}>
+    <div style={{
+      minHeight: "100vh",
+      background: "radial-gradient(circle at 50% 20%, #1e1b4b 0%, #0f172a 60%, #020617 100%)",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      fontFamily: "'Space Grotesk', -apple-system, sans-serif",
+      position: "relative",
+      overflow: "hidden",
+      padding: "20px"
+    }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;600;700&family=Space+Grotesk:wght@300;400;500;600;700&display=swap');
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        .bg-glow {
+          position: absolute;
+          width: 500px;
+          height: 500px;
+          background: radial-gradient(circle, rgba(99, 102, 241, 0.18) 0%, rgba(139, 92, 246, 0.08) 50%, transparent 70%);
+          top: 50%;
+          left: 50%;
+          transform: translate(-50%, -50%);
+          pointer-events: none;
+          animation: pulseGlow 6s ease-in-out infinite alternate;
+        }
+        @keyframes pulseGlow {
+          0% { opacity: 0.6; transform: translate(-50%, -50%) scale(0.9); }
+          100% { opacity: 1; transform: translate(-50%, -50%) scale(1.1); }
+        }
+        .ai-wrapper {
+          position: relative;
+          width: 100%;
+        }
+        .ai-icon {
+          position: absolute;
+          left: 14px;
+          top: 50%;
+          transform: translateY(-50%);
+          color: #64748b;
+          font-size: 15px;
+          pointer-events: none;
+        }
+        .ai {
+          width: 100%;
+          background: rgba(15, 23, 42, 0.6);
+          border: 1px solid rgba(255, 255, 255, 0.1);
+          color: #f8fafc;
+          padding: 13px 16px 13px 42px;
+          border-radius: 12px;
+          font-size: 14px;
+          font-family: inherit;
+          outline: none;
+          transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .ai:focus {
+          border-color: #818cf8;
+          background: rgba(15, 23, 42, 0.85);
+          box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.15);
+        }
+        .ai::placeholder { color: #64748b; }
+        .ab {
+          width: 100%;
+          background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+          color: #ffffff;
+          border: none;
+          padding: 14px;
+          border-radius: 12px;
+          font-size: 15px;
+          font-weight: 700;
+          cursor: pointer;
+          font-family: inherit;
+          transition: all 0.2s ease;
+          box-shadow: 0 4px 15px rgba(99, 102, 241, 0.3);
+          display: flex;
+          alignItems: center;
+          justifyContent: center;
+          gap: 8px;
+        }
+        .ab:hover:not(:disabled) {
+          transform: translateY(-2px);
+          box-shadow: 0 8px 25px rgba(99, 102, 241, 0.45);
+          background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%);
+        }
+        .ab:disabled { opacity: 0.6; cursor: not-allowed; }
+        .demo-btn {
+          width: 100%;
+          background: rgba(255, 255, 255, 0.05);
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          color: #c7d2fe;
+          padding: 12px;
+          border-radius: 12px;
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+          font-family: inherit;
+          transition: all 0.2s ease;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+        }
+        .demo-btn:hover:not(:disabled) {
+          background: rgba(99, 102, 241, 0.15);
+          border-color: rgba(99, 102, 241, 0.4);
+          color: #ffffff;
+        }
+        @keyframes slideUp {
+          from { opacity: 0; transform: translateY(16px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes floatLogo {
+          0%, 100% { transform: translateY(0) scale(1); }
+          50% { transform: translateY(-6px) scale(1.03); }
+        }
+      `}</style>
+      <div className="bg-glow" />
+      <div style={{ width: "100%", maxWidth: 430, animation: "slideUp 0.4s ease-out", zIndex: 1 }}>
         <div style={{ textAlign: "center", marginBottom: 32 }}>
-          <div style={{ fontSize: 48, animation: "float 3s ease-in-out infinite", marginBottom: 12 }}>⚡</div>
-          <h1 style={{ color: "#fff", fontSize: 34, fontWeight: 700, letterSpacing: -1 }}>CodeSync</h1>
-          <p style={{ color: "#555", fontSize: 13, marginTop: 4 }}>Practice problems · live rooms · real-time editor</p>
+          <div style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: 64,
+            height: 64,
+            borderRadius: 20,
+            background: "linear-gradient(135deg, rgba(99,102,241,0.2), rgba(168,85,247,0.2))",
+            border: "1px solid rgba(168,85,247,0.3)",
+            backdropFilter: "blur(12px)",
+            fontSize: 32,
+            marginBottom: 16,
+            animation: "floatLogo 4s ease-in-out infinite"
+          }}>⚡</div>
+          <h1 style={{ color: "#f8fafc", fontSize: 36, fontWeight: 800, letterSpacing: "-1px" }}>CodeSync</h1>
+          <p style={{ color: "#94a3b8", fontSize: 14, marginTop: 6, fontWeight: 400 }}>
+            Real-time Collaborative Editor & Competitive Judge
+          </p>
         </div>
-        <div style={{ background: "rgba(255,255,255,0.04)", backdropFilter: "blur(20px)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 20, padding: "32px 36px" }}>
-          <div style={{ display: "flex", borderBottom: "1px solid #2a2a4a", marginBottom: 28 }}>
-            {["login","signup"].map(m => (
-              <button key={m} onClick={() => { setMode(m); setError(""); }} style={{ flex: 1, padding: "10px", background: "transparent", border: "none", cursor: "pointer", fontSize: 13, fontWeight: 700, fontFamily: "inherit", color: mode === m ? "#6c63ff" : "#555", borderBottom: `2px solid ${mode === m ? "#6c63ff" : "transparent"}`, transition: "all 0.2s" }}>
-                {m === "login" ? "→ Sign In" : "+ Sign Up"}
+
+        <div style={{
+          background: "rgba(15, 23, 42, 0.65)",
+          backdropFilter: "blur(24px)",
+          WebkitBackdropFilter: "blur(24px)",
+          border: "1px solid rgba(255, 255, 255, 0.12)",
+          borderRadius: 24,
+          padding: "32px 36px",
+          boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.5)"
+        }}>
+          {/* Mode Switch Tabs */}
+          <div style={{
+            display: "flex",
+            background: "rgba(2, 6, 23, 0.5)",
+            padding: 4,
+            borderRadius: 14,
+            marginBottom: 24,
+            border: "1px solid rgba(255, 255, 255, 0.05)"
+          }}>
+            {["login", "signup"].map(m => (
+              <button
+                key={m}
+                onClick={() => { setMode(m); setError(""); }}
+                style={{
+                  flex: 1,
+                  padding: "10px 0",
+                  background: mode === m ? "linear-gradient(135deg, #4f46e5, #6366f1)" : "transparent",
+                  border: "none",
+                  borderRadius: 10,
+                  cursor: "pointer",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  fontFamily: "inherit",
+                  color: mode === m ? "#ffffff" : "#94a3b8",
+                  transition: "all 0.25s ease",
+                  boxShadow: mode === m ? "0 4px 12px rgba(99, 102, 241, 0.3)" : "none"
+                }}
+              >
+                {m === "login" ? "Sign In" : "Create Account"}
               </button>
             ))}
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <input className="ai" placeholder="Username" value={form.username} onChange={set("username")} onKeyDown={e => e.key === "Enter" && submit()} />
-            {mode === "signup" && <input className="ai" placeholder="Email" type="email" value={form.email} onChange={set("email")} onKeyDown={e => e.key === "Enter" && submit()} />}
-            <input className="ai" placeholder="Password" type="password" value={form.password} onChange={set("password")} onKeyDown={e => e.key === "Enter" && submit()} />
-            {error && <div style={{ background: "rgba(255,71,87,0.15)", border: "1px solid rgba(255,71,87,0.3)", color: "#ff6b6b", padding: "10px 14px", borderRadius: 8, fontSize: 13 }}>{error}</div>}
-            <button className="ab" onClick={submit} disabled={loading}>{loading ? "Please wait..." : mode === "login" ? "Sign In →" : "Create Account →"}</button>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            {/* Username Input */}
+            <div className="ai-wrapper">
+              <span className="ai-icon">👤</span>
+              <input
+                className="ai"
+                placeholder="Username"
+                value={form.username}
+                onChange={set("username")}
+                onKeyDown={e => e.key === "Enter" && submit()}
+                autoCapitalize="none"
+              />
+            </div>
+
+            {/* Email Input (Sign Up Mode) */}
+            {mode === "signup" && (
+              <div className="ai-wrapper">
+                <span className="ai-icon">✉️</span>
+                <input
+                  className="ai"
+                  placeholder="Email Address"
+                  type="email"
+                  value={form.email}
+                  onChange={set("email")}
+                  onKeyDown={e => e.key === "Enter" && submit()}
+                />
+              </div>
+            )}
+
+            {/* Password Input */}
+            <div className="ai-wrapper">
+              <span className="ai-icon">🔒</span>
+              <input
+                className="ai"
+                placeholder="Password"
+                type={showPass ? "text" : "password"}
+                value={form.password}
+                onChange={set("password")}
+                onKeyDown={e => e.key === "Enter" && submit()}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPass(!showPass)}
+                style={{
+                  position: "absolute",
+                  right: 12,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  background: "transparent",
+                  border: "none",
+                  color: "#64748b",
+                  cursor: "pointer",
+                  fontSize: 13
+                }}
+              >
+                {showPass ? "🙈" : "👁️"}
+              </button>
+            </div>
+
+            {/* Error Message */}
+            {error && (
+              <div style={{
+                background: "rgba(239, 68, 68, 0.12)",
+                border: "1px solid rgba(239, 68, 68, 0.3)",
+                color: "#fca5a5",
+                padding: "11px 14px",
+                borderRadius: 12,
+                fontSize: 13,
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                animation: "slideUp 0.2s ease"
+              }}>
+                <span>⚠️</span>
+                <div style={{ flex: 1 }}>{error}</div>
+              </div>
+            )}
+
+            {/* Primary Submit Button */}
+            <button className="ab" onClick={submit} disabled={loading}>
+              {loading ? (
+                <><span>⟳</span> Please wait...</>
+              ) : mode === "login" ? (
+                <>Sign In →</>
+              ) : (
+                <>Create Account →</>
+              )}
+            </button>
+
+            {/* Divider */}
+            <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "6px 0" }}>
+              <div style={{ flex: 1, height: 1, background: "rgba(255,255,255,0.08)" }} />
+              <span style={{ color: "#64748b", fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: 1 }}>or</span>
+              <div style={{ flex: 1, height: 1, background: "rgba(255,255,255,0.08)" }} />
+            </div>
+
+            {/* Demo Instant Access Button */}
+            <button className="demo-btn" onClick={handleDemo} disabled={loading}>
+              ⚡ Instant Demo Mode (No Login Required)
+            </button>
           </div>
-          <p style={{ color: "#444", fontSize: 12, textAlign: "center", marginTop: 18 }}>
-            {mode === "login" ? "No account? " : "Have an account? "}
-            <span style={{ color: "#6c63ff", cursor: "pointer" }} onClick={() => { setMode(mode === "login" ? "signup" : "login"); setError(""); }}>
+
+          <p style={{ color: "#64748b", fontSize: 13, textAlign: "center", marginTop: 20 }}>
+            {mode === "login" ? "Don't have an account? " : "Already have an account? "}
+            <span
+              style={{ color: "#818cf8", fontWeight: 600, cursor: "pointer", textDecoration: "underline" }}
+              onClick={() => { setMode(mode === "login" ? "signup" : "login"); setError(""); }}
+            >
               {mode === "login" ? "Sign up free" : "Sign in"}
             </span>
           </p>
