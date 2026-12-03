@@ -131,4 +131,19 @@ export const api = {
 
   health: () =>
     request("GET", "/api/health"),
+
+  /* ================= AI CHATBOT ================= */
+
+  /**
+   * Send a message to the AI deep-agent pipeline.
+   * @param {object} opts
+   * @param {string}  opts.message      — user's message (required)
+   * @param {string}  [opts.code]       — current editor code
+   * @param {string}  [opts.language]   — programming language
+   * @param {string}  [opts.errorText]  — error output
+   * @param {string}  [opts.problemSlug]— problem slug (competitive mode)
+   * @param {Array}   [opts.history]    — conversation history
+   */
+  aiChat: ({ message, code = "", language = "javascript", errorText = "", problemSlug = "", history = [] }) =>
+    request("POST", "/api/ai/chat", { message, code, language, errorText, problemSlug, history }),
 };

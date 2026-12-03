@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { api } from "./api";
 import { runLocal as runCodeLocally } from "./runner";
+import ChatBot from "./ChatBot";
 
 const T = {
   bg: "#282a36",
@@ -376,7 +377,7 @@ export function registerProblemToast(fn) {
   toastFn = fn;
 }
 
-export function ProblemSolvePage({ slug, onBack }) {
+export function ProblemSolvePage({ slug, onBack, onOpenProblem }) {
   const [problem, setProblem] = useState(null);
   const [lang, setLang] = useState(() => localStorage.getItem("codesync_problem_lang") || "javascript");
   const [code, setCode] = useState("");
@@ -388,6 +389,7 @@ export function ProblemSolvePage({ slug, onBack }) {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [celebrate, setCelebrate] = useState(false);
   const [lastResult, setLastResult] = useState(null);
+  const [resultTab, setResultTab] = useState("console");
 
   const sessionStart = useRef(Date.now());
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -456,6 +458,7 @@ export function ProblemSolvePage({ slug, onBack }) {
     setTimeout(() => {
       const r = runCodeLocally(lang, codeRef.current, stdin);
       setOutput(r);
+      setResultTab("console");
       setRunning(false);
       toastFn(r.error ? r.error : "Ran locally", r.error ? "error" : "success");
     }, 120);
@@ -477,6 +480,7 @@ export function ProblemSolvePage({ slug, onBack }) {
         sessionElapsedMs,
       });
       setLastResult(data);
+      setResultTab("submission");
       if (data.status === "accepted") {
         toastFn("All tests passed!", "success");
         setCelebrate(true);
@@ -845,24 +849,156 @@ export function ProblemSolvePage({ slug, onBack }) {
             </div>
           </div>
 
-          <div style={{ height: 160, borderTop: "1px solid #1a1a2a", background: "#080810", padding: 12, overflow: "auto" }}>
-            <div style={{ color: "#444", fontSize: 10, fontWeight: 700, marginBottom: 8 }}>LOCAL OUTPUT (Run)</div>
-            {output?.error ? (
-              <pre style={{ color: "#ff6b6b", margin: 0, fontSize: 12, whiteSpace: "pre-wrap" }}>{output.error}</pre>
-            ) : (
-              <pre style={{ color: "#a0ffa0", margin: 0, fontSize: 12, whiteSpace: "pre-wrap" }}>{output?.output || "—"}</pre>
-            )}
-            {lastResult && (
-              <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid #1a1a2a" }}>
-                <div style={{ color: "#444", fontSize: 10, fontWeight: 700, marginBottom: 6 }}>LAST SUBMIT</div>
-                <pre style={{ color: "#888", fontSize: 12, margin: 0 }}>
-                  {JSON.stringify(lastResult, null, 2)}
-                </pre>
-              </div>
-            )}
+          <div style={{ height: 190, borderTop: "1px solid #1a1a2a", background: "#080810", display: "flex", flexDirection: "column" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 12px", borderBottom: "1px solid #141422", background: "#0b0b14" }}>
+              {[
+                { id: "submission", label: "Test Result" },
+                { id: "console", label: "Console" },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setResultTab(t.id)}
+                  style={{
+                    background: resultTab === t.id ? "rgba(108,99,255,0.14)" : "transparent",
+                    border: "none",
+                    borderBottom: resultTab === t.id ? "2px solid #6c63ff" : "2px solid transparent",
+                    color: resultTab === t.id ? "#e0e0ff" : "#666",
+                    padding: "4px 12px",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                    borderRadius: "6px 6px 0 0",
+                  }}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ flex: 1, padding: "12px 16px", overflow: "auto" }}>
+              {resultTab === "console" && (
+                output?.error ? (
+                  <div style={{ background: "rgba(255,71,87,0.08)", border: "1px solid rgba(255,71,87,0.25)", borderRadius: 8, padding: "10px 12px" }}>
+                    <div style={{ color: "#ff6b6b", fontSize: 11, fontWeight: 700, marginBottom: 4 }}>Runtime / Compile Error</div>
+                    <pre style={{ color: "#ff8a8a", margin: 0, fontSize: 12, fontFamily: "'Fira Code',monospace", whiteSpace: "pre-wrap" }}>{output.error}</pre>
+                  </div>
+                ) : output?.output ? (
+                  <pre style={{ color: "#a0ffa0", margin: 0, fontSize: 12, fontFamily: "'Fira Code',monospace", whiteSpace: "pre-wrap" }}>{output.output}</pre>
+                ) : (
+                  <div style={{ color: "#444", fontSize: 12 }}>Run your code locally to see stdout here.</div>
+                )
+              )}
+
+              {resultTab === "submission" && !lastResult && (
+                <div style={{ color: "#444", fontSize: 12 }}>Click Submit to run all judge test cases.</div>
+              )}
+
+              {resultTab === "submission" && lastResult && (() => {
+                const isAccepted = lastResult.status === "accepted";
+                const statusLabel = isAccepted
+                  ? "Accepted"
+                  : lastResult.status === "wrong_answer"
+                  ? "Wrong Answer"
+                  : "Runtime Error";
+                const statusColor = isAccepted ? "#2ecc71" : "#ff4757";
+                const total = lastResult.totalTests || 0;
+                const passed = lastResult.passedTests || 0;
+
+                return (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                      <span style={{ color: statusColor, fontSize: 17, fontWeight: 700 }}>
+                        {isAccepted ? "✓" : "✕"} {statusLabel}
+                      </span>
+                      <span style={{ color: "#888", fontSize: 12 }}>
+                        {passed} / {total} testcases passed
+                      </span>
+                      {lastResult.judgeTimeMs != null && (
+                        <span style={{
+                          background: "rgba(255,255,255,0.05)",
+                          border: "1px solid #1e1e32",
+                          color: "#bbb",
+                          fontSize: 11,
+                          padding: "2px 10px",
+                          borderRadius: 20,
+                          fontFamily: "'Fira Code',monospace",
+                        }}>
+                          Runtime: {lastResult.judgeTimeMs} ms
+                        </span>
+                      )}
+                    </div>
+
+                    {total > 0 && (
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {Array.from({ length: total }, (_, idx) => {
+                          const casePassed = idx < passed;
+                          const caseFailed = !isAccepted && idx === (lastResult.firstFailIndex ?? passed);
+                          return (
+                            <span
+                              key={idx}
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 600,
+                                padding: "3px 10px",
+                                borderRadius: 6,
+                                background: casePassed
+                                  ? "rgba(46,204,113,0.12)"
+                                  : caseFailed
+                                  ? "rgba(255,71,87,0.12)"
+                                  : "rgba(255,255,255,0.04)",
+                                border: `1px solid ${
+                                  casePassed
+                                    ? "rgba(46,204,113,0.35)"
+                                    : caseFailed
+                                    ? "rgba(255,71,87,0.35)"
+                                    : "#1e1e32"
+                                }`,
+                                color: casePassed ? "#2ecc71" : caseFailed ? "#ff6b6b" : "#555",
+                              }}
+                            >
+                              {casePassed ? "✓" : caseFailed ? "✕" : "•"} Case {idx + 1}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {!isAccepted && lastResult.message && (
+                      <div style={{
+                        background: "rgba(255,71,87,0.08)",
+                        border: "1px solid rgba(255,71,87,0.25)",
+                        borderRadius: 8,
+                        padding: "8px 12px",
+                        color: "#ff8a8a",
+                        fontSize: 12,
+                        fontFamily: "'Fira Code',monospace",
+                        whiteSpace: "pre-wrap",
+                      }}>
+                        {lastResult.message}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
           </div>
         </div>
       </div>
+
+      <ChatBot
+        code={code}
+        language={lang}
+        errorText={output?.error || (lastResult?.status && lastResult.status !== "accepted" ? lastResult.message : "") || ""}
+        problemSlug={slug}
+        onOpenProblem={onOpenProblem}
+        onCleanEditor={() => {
+          setCode("");
+          codeRef.current = "";
+          setOutput(null);
+        }}
+      />
     </div>
   );
 }

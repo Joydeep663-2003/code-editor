@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { api } from "./api";
 import { initSocket, disconnectSocket, EVENTS } from "./socket";
 import { ProblemsSection, ProblemSolvePage, registerProblemToast } from "./Competitive";
+import ChatBot from "./ChatBot";
 
 // ─── Themes ────────────────────────────────────────────────────────────────────
 const THEMES = {
@@ -822,7 +823,7 @@ function Lobby({ user, onJoin, onLogout, onOpenProblem }) {
 }
 
 // ─── Editor Page ───────────────────────────────────────────────────────────────
-function EditorPage({ user, roomId, onLeave }) {
+function EditorPage({ user, roomId, onLeave, onOpenProblem }) {
   const [lang, setLang] = useState("javascript");
   const [code, setCode] = useState(LANGUAGES.javascript.template);
   const [theme, setTheme] = useState("Dracula");
@@ -1089,6 +1090,20 @@ function EditorPage({ user, roomId, onLeave }) {
           </div>
         </div>
       </div>
+
+      {/* ── AI Chatbot (floating, always present in editor) ── */}
+      <ChatBot
+        code={code}
+        language={lang}
+        errorText={output?.error || ""}
+        onOpenProblem={onOpenProblem}
+        onCleanEditor={() => {
+          setCode("");
+          codeRef.current = "";
+          setOutput(null);
+          socketRef.current?.emit(EVENTS.CODE_CHANGE, { roomId, lang, code: "" });
+        }}
+      />
     </div>
   );
 }
@@ -1130,17 +1145,31 @@ export default function App() {
       <Toaster />
       {!user   && <AuthScreen onAuth={setUser} />}
       {user && !roomId && !problemSlug && (
-        <Lobby
-          user={user}
-          onJoin={(id) => { setProblemSlug(null); setRoomId(id); }}
-          onLogout={logout}
+        <>
+          <Lobby
+            user={user}
+            onJoin={(id) => { setProblemSlug(null); setRoomId(id); }}
+            onLogout={logout}
+            onOpenProblem={(slug) => { setRoomId(null); setProblemSlug(slug); }}
+          />
+          <ChatBot onOpenProblem={(slug) => { setRoomId(null); setProblemSlug(slug); }} />
+        </>
+      )}
+      {user && problemSlug && !roomId && (
+        <ProblemSolvePage
+          slug={problemSlug}
+          onBack={() => setProblemSlug(null)}
           onOpenProblem={(slug) => { setRoomId(null); setProblemSlug(slug); }}
         />
       )}
-      {user && problemSlug && !roomId && (
-        <ProblemSolvePage slug={problemSlug} onBack={() => setProblemSlug(null)} />
+      {user && roomId && (
+        <EditorPage
+          user={user}
+          roomId={roomId}
+          onLeave={() => setRoomId(null)}
+          onOpenProblem={(slug) => { setRoomId(null); setProblemSlug(slug); }}
+        />
       )}
-      {user && roomId && <EditorPage user={user} roomId={roomId} onLeave={() => setRoomId(null)} />}
     </>
   );
 }

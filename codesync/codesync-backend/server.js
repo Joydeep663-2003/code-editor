@@ -110,6 +110,7 @@ const Submission = mongoose.model("Submission", SubmissionSchema);
 ========================= */
 
 const { SEED_PROBLEMS } = require("./seedProblemsData");
+const AI_AGENT_URL = process.env.AI_AGENT_URL || "http://127.0.0.1:8000";
 
 let dbConnectionPromise = null;
 let isDbConnected = false;
@@ -886,6 +887,135 @@ app.get("/api/me/solved", requireAuth, async (req, res) => {
   } catch (e) {
     console.error("me/solved:", e.message);
     res.status(500).json({ error: "Server error" });
+  }
+});
+
+/* =========================
+   AI CHATBOT (Python LangGraph Microservice)
+========================= */
+
+async function getProblemsAndSolvedForUser(userId) {
+  let rows = [];
+  if (mongoose.connection.readyState === 1) {
+    try {
+      rows = await Problem.find().select("slug title difficulty tags order").sort({ order: 1 }).lean();
+    } catch {
+      rows = memoryStore.problems;
+    }
+  } else {
+    rows = memoryStore.problems;
+  }
+  if (!rows || rows.length === 0) rows = memoryStore.problems;
+
+  const availableProblems = rows.map((p) => ({
+    slug: p.slug,
+    title: p.title,
+    difficulty: p.difficulty,
+    tags: p.tags || [],
+  }));
+
+  let solvedSlugs = [];
+  if (userId && userId !== "guest") {
+    try {
+      let solvedIds = new Set();
+      if (mongoose.connection.readyState === 1) {
+        const accepted = await Submission.find({ user: userId, status: "accepted" }).distinct("problem");
+        solvedIds = new Set(accepted.map(String));
+      } else {
+        solvedIds = new Set(
+          memoryStore.submissions
+            .filter((s) => String(s.user) === String(userId) && s.status === "accepted")
+            .map((s) => String(s.problem))
+        );
+      }
+      solvedSlugs = rows.filter((p) => solvedIds.has(String(p._id))).map((p) => p.slug);
+    } catch { /* ignore */ }
+  }
+
+  return { availableProblems, solvedSlugs };
+}
+
+/**
+ * POST /api/ai/chat
+ * Proxies to the Python LangGraph FastAPI agent at AI_AGENT_URL/chat.
+ */
+app.post("/api/ai/chat", async (req, res) => {
+  try {
+    const {
+      message,
+      code        = "",
+      language    = "javascript",
+      errorText   = "",
+      problemSlug = "",
+      history     = [],
+    } = req.body || {};
+
+    if (!message || typeof message !== "string" || !message.trim()) {
+      return res.status(400).json({ error: "message is required" });
+    }
+
+    let userId = "guest";
+    let username = "guest";
+    try {
+      const token = req.headers.authorization?.split(" ")[1];
+      if (token) {
+        const decoded = jwt.verify(token, JWT_SECRET);
+        const user = await findUserById(decoded.id);
+        if (user) {
+          userId = String(user._id || user.id || decoded.id);
+          username = user.username;
+        }
+      }
+    } catch { /* guest — continue */ }
+
+    const { availableProblems, solvedSlugs } = await getProblemsAndSolvedForUser(userId);
+
+    console.log(`🤖 AI Chat [${username}] -> Python LangGraph (${AI_AGENT_URL}/chat)`);
+
+    const pyRes = await fetch(`${AI_AGENT_URL}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userMessage: message.trim(),
+        userId,
+        language,
+        problemFaced: errorText || "",
+        code,
+        problemSlug,
+        history: Array.isArray(history) ? history.slice(-12) : [],
+        availableProblems,
+        solvedSlugs,
+      }),
+    });
+
+    const data = await pyRes.json().catch(() => ({}));
+    if (!pyRes.ok) {
+      return res.status(pyRes.status).json({
+        error: data.detail || "Python LangGraph agent error",
+        agent: "CodeSync AI (Python LangGraph)",
+        answer: `❌ ${data.detail || "Python LangGraph agent error"}`,
+        intent: "general",
+        thinking: [],
+        suggestions: [],
+        followUpQuestions: [],
+        confidence: 0,
+      });
+    }
+
+    console.log(`✅ AI Chat [${username}] intent=${data.intent} agent="${data.agent}"`);
+    res.json(data);
+  } catch (err) {
+    console.error("AI chat proxy error:", err.message);
+    res.status(503).json({
+      error: "Python LangGraph agent unreachable",
+      agent: "CodeSync AI (Python LangGraph)",
+      answer: `⚠️ Could not reach the Python LangGraph service at ${AI_AGENT_URL}. Make sure python main.py is running.`,
+      intent: "general",
+      thinking: [],
+      suggestions: ["Start the Python LangGraph service on port 8000"],
+      followUpQuestions: [],
+      confidence: 0,
+    });
   }
 });
 
